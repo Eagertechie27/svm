@@ -1,7 +1,12 @@
 import torch
 import numpy as np
 import pickle
+import warnings
 from scipy.spatial.distance import cosine
+
+# Suppress scikit-learn version warnings
+warnings.filterwarnings("ignore", message="Trying to unpickle estimator.*version.*when using version")
+warnings.filterwarnings("ignore", category=UserWarning, module="sklearn")
 from transformers import Wav2Vec2FeatureExtractor, WavLMForXVector
 import librosa
 from pathlib import Path
@@ -141,3 +146,58 @@ def is_voice_a_spoof_custom(audio_data: np.ndarray) -> bool:
     except Exception as e:
         print("[ANTI-SPOOF ERROR]:", e)
         return True
+
+
+def generate_embedding(audio: np.ndarray, sample_rate: int) -> bytes:
+    """Generate speaker embedding using WavLM model."""
+    try:
+        # Ensure audio is 16kHz mono
+        if sample_rate != 16000:
+            audio = librosa.resample(audio, orig_sr=sample_rate, target_sr=16000)
+            sample_rate = 16000
+        
+        # Ensure mono
+        if audio.ndim > 1:
+            audio = np.mean(audio, axis=1)
+        
+        # Normalize audio
+        if np.max(np.abs(audio)) > 0:
+            audio = audio / np.max(np.abs(audio))
+        
+        # Convert to tensor
+        input_values = feature_extractor(
+            audio, 
+            sampling_rate=sample_rate, 
+            return_tensors="pt"
+        ).input_values
+        
+        # Generate embedding
+        with torch.no_grad():
+            embedding = speaker_model(input_values).embeddings
+            embedding_np = embedding.cpu().numpy().flatten()
+        
+        # Return as pickle bytes
+        return pickle.dumps(embedding_np)
+        
+    except Exception as e:
+        print(f"[EMBEDDING ERROR]: {e}")
+        raise Exception(f"Failed to generate embedding: {str(e)}")
+
+
+def verify_similarity(stored_embedding_bytes: bytes, live_embedding_bytes: bytes, threshold: float = 0.7) -> bool:
+    """Compare two embeddings using cosine similarity."""
+    try:
+        # Load embeddings
+        stored_embedding = pickle.loads(stored_embedding_bytes)
+        live_embedding = pickle.loads(live_embedding_bytes)
+        
+        # Calculate cosine similarity
+        similarity = 1 - cosine(stored_embedding, live_embedding)
+        
+        print(f"[SIMILARITY] Score: {similarity:.4f}, Threshold: {threshold}")
+        
+        return similarity >= threshold
+        
+    except Exception as e:
+        print(f"[VERIFICATION ERROR]: {e}")
+        return False
